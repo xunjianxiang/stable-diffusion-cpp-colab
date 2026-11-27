@@ -1,14 +1,14 @@
 # stable-diffusion.cpp Colab CUDA binaries
 
-Prebuilt Linux x64 CUDA binaries of stable-diffusion.cpp for Google Colab GPU tiers T4, L4, G4, A100, and H100.
+Prebuilt Linux x64 CUDA binaries of stable-diffusion.cpp for Google Colab GPU tiers T4, L4, A100, H100, and G4.
 
 | Google Colab GPU | Architecture | CUDA |
 | --- | --- | --- |
 | T4 | sm75 | 12.6.3 |
 | L4 | sm89 | 12.6.3 |
-| G4 | sm120 | 12.8.1 |
 | A100 | sm80 | 12.6.3 |
 | H100 | sm90 | 12.6.3 |
+| G4 | sm120 | 12.8.1 |
 
 ## Google Colab
 
