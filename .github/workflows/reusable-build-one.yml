@@ -1,0 +1,110 @@
+name: Build one stable-diffusion.cpp CUDA package
+
+on:
+  workflow_call:
+    inputs:
+      upstream_commit:
+        required: true
+        type: string
+      arch:
+        required: true
+        type: string
+      gpu:
+        required: true
+        type: string
+      cuda:
+        required: true
+        type: string
+      ubuntu:
+        required: true
+        type: string
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 330
+    steps:
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/share/swift
+          df -h /
+
+      - name: Check out upstream and submodules
+        env:
+          UPSTREAM_COMMIT: ${{ inputs.upstream_commit }}
+        run: |
+          git init upstream
+          cd upstream
+          git remote add origin https://github.com/leejet/stable-diffusion.cpp.git
+          git fetch --depth=1 origin "$UPSTREAM_COMMIT"
+          git checkout --detach FETCH_HEAD
+          git submodule update --init --recursive --depth=1
+
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: stable-diffusion-ccache-cuda${{ inputs.cuda }}-sm${{ inputs.arch }}-${{ inputs.upstream_commit }}
+          restore-keys: |
+            stable-diffusion-ccache-cuda${{ inputs.cuda }}-sm${{ inputs.arch }}-
+            stable-diffusion-ccache-cuda${{ inputs.cuda }}-
+
+      - name: Build and package in CUDA container
+        env:
+          ARCH: ${{ inputs.arch }}
+          GPU: ${{ inputs.gpu }}
+          CUDA: ${{ inputs.cuda }}
+          UBUNTU: ${{ inputs.ubuntu }}
+          UPSTREAM_COMMIT: ${{ inputs.upstream_commit }}
+        run: |
+          mkdir -p "$HOME/.cache/ccache" "$GITHUB_WORKSPACE/dist"
+          docker run --rm \
+            -e ARCH -e GPU -e CUDA -e UBUNTU -e UPSTREAM_COMMIT \
+            -e CCACHE_DIR=/ccache -e CCACHE_MAXSIZE=2G -e CCACHE_COMPRESS=1 \
+            -v "$GITHUB_WORKSPACE/upstream:/work/src" \
+            -v "$GITHUB_WORKSPACE/dist:/work/dist" \
+            -v "$HOME/.cache/ccache:/ccache" \
+            -w /work \
+            "nvidia/cuda:${CUDA}-devel-ubuntu${UBUNTU}" \
+            bash -euo pipefail -c '
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update
+              apt-get install -y --no-install-recommends build-essential cmake ninja-build ccache python3 zlib1g-dev
+              cmake -S /work/src -B /work/build -G Ninja \
+                -DCMAKE_BUILD_TYPE=Release \
+                -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+                -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+                -DCMAKE_CUDA_COMPILER_LAUNCHER=ccache \
+                -DSD_CUDA=ON \
+                -DSD_BUILD_SERVER=ON \
+                -DSD_BUILD_EXAMPLES=ON \
+                -DSD_SERVER_BUILD_FRONTEND=OFF \
+                -DCMAKE_CUDA_ARCHITECTURES="$ARCH" \
+                -DGGML_NATIVE=OFF \
+                -DGGML_CUDA_FA_ALL_QUANTS=OFF
+              cmake --build /work/build --target sd-server -j 2
+              mkdir -p /work/package
+              binary=$(find /work/build -type f -name sd-server -print -quit)
+              test -n "$binary"
+              cp "$binary" /work/package/stable-diffusion.cpp
+              find /work/build -type f -name "*.so*" -exec cp -L -t /work/package {} +
+              rm -rf /work/build
+              export LD_LIBRARY_PATH=/work/package:${LD_LIBRARY_PATH:-}
+              ldd /work/package/stable-diffusion.cpp | tee /work/ldd.txt
+              ! grep "not found" /work/ldd.txt | grep -vE "libcuda\.so(\.1)? => not found"
+              cuobjdump --list-elf /work/package/stable-diffusion.cpp | tee /work/cuobjdump.txt
+              grep -Eq "sm_${ARCH}|compute_${ARCH}" /work/cuobjdump.txt
+              python3 -c "import json,os,subprocess,datetime; p=dict(engine=\"stable-diffusion.cpp\",binary=\"stable-diffusion.cpp\",upstreamCommit=os.environ[\"UPSTREAM_COMMIT\"],gpu=os.environ[\"GPU\"],cudaArchitecture=os.environ[\"ARCH\"],cudaImage=\"nvidia/cuda:%s-devel-ubuntu%s\"%(os.environ[\"CUDA\"],os.environ[\"UBUNTU\"]),nvcc=subprocess.check_output([\"nvcc\",\"--version\"],text=True).strip().splitlines()[-1],glibc=subprocess.check_output([\"getconf\",\"GNU_LIBC_VERSION\"],text=True).strip(),builtAt=datetime.datetime.now(datetime.timezone.utc).isoformat()); json.dump(p,open(\"/work/package/build-manifest.json\",\"w\"),indent=2)"
+              chmod +x /work/package/stable-diffusion.cpp
+              tar -C /work/package -czf "/work/dist/stable-diffusion-cpp-${GPU}.tar.gz" .
+              cd /work/dist
+              sha256sum "stable-diffusion-cpp-${GPU}.tar.gz" > "stable-diffusion-cpp-${GPU}.sha256"
+              ccache -s
+            '
+
+      - name: Upload package
+        uses: actions/upload-artifact@v4
+        with:
+          name: pkg-${{ inputs.gpu }}
+          path: dist/stable-diffusion-cpp-${{ inputs.gpu }}.*
+          if-no-files-found: error

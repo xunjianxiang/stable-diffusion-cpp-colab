@@ -1,0 +1,10 @@
+{
+  "upstream_ref": "master",
+  "targets": [
+    { "arch": "75", "gpu": "T4", "cuda": "12.6.3", "ubuntu": "22.04", "enabled": true },
+    { "arch": "89", "gpu": "L4", "cuda": "12.6.3", "ubuntu": "22.04", "enabled": true },
+    { "arch": "120", "gpu": "G4", "cuda": "12.8.1", "ubuntu": "22.04", "enabled": true },
+    { "arch": "80", "gpu": "A100", "cuda": "12.6.3", "ubuntu": "22.04", "enabled": true },
+    { "arch": "90", "gpu": "H100", "cuda": "12.6.3", "ubuntu": "22.04", "enabled": true }
+  ]
+}
