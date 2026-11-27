@@ -2,35 +2,12 @@ name: Build and publish stable-diffusion.cpp CUDA packages
 
 on:
   workflow_dispatch:
-    inputs:
-      upstream_ref:
-        description: Upstream branch, tag, or commit (defaults to targets.json)
-        required: false
-        type: string
-      release_tag:
-        description: Release tag (defaults to stable-diffusion-cpp-<short_commit>)
-        required: false
-        type: string
-      filter_gpus:
-        description: Comma-separated GPU tiers, for example T4,G4 (empty means all)
-        required: false
-        type: string
-      force_rebuild:
-        description: Rebuild and replace existing packages
-        required: false
-        default: false
-        type: boolean
-      make_latest:
-        description: Mark this release as Latest
-        required: false
-        default: true
-        type: boolean
 
 permissions:
   contents: write
 
 concurrency:
-  group: stable-diffusion-release-${{ inputs.release_tag || inputs.upstream_ref || 'default' }}
+  group: stable-diffusion-release
   cancel-in-progress: false
 
 jobs:
@@ -48,10 +25,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          INPUT_UPSTREAM_REF: ${{ inputs.upstream_ref }}
-          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
-          INPUT_FILTER_GPUS: ${{ inputs.filter_gpus }}
-          INPUT_FORCE_REBUILD: ${{ inputs.force_rebuild }}
         run: |
           python3 - <<'PY'
           import json
@@ -61,7 +34,7 @@ jobs:
           import sys
 
           config = json.load(open('targets.json', encoding='utf-8'))
-          ref = os.environ['INPUT_UPSTREAM_REF'].strip() or config['upstream_ref']
+          ref = config['upstream_ref']
           remote = 'https://github.com/leejet/stable-diffusion.cpp.git'
           if re.fullmatch(r'[0-9a-fA-F]{40}', ref):
               commit = ref.lower()
@@ -75,22 +48,14 @@ jobs:
               if not commit:
                   sys.exit(f'Upstream ref not found: {ref}')
           short = commit[:12]
-          tag = os.environ['INPUT_RELEASE_TAG'].strip() or f'stable-diffusion-cpp-{short}'
-          if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', tag):
-              sys.exit(f'Invalid release_tag: {tag!r}')
+          tag = f'stable-diffusion-cpp-{short}'
           result = subprocess.run(['gh', 'release', 'view', tag, '--json', 'assets'], text=True, capture_output=True)
           if result.returncode and 'release not found' not in result.stderr.lower():
               sys.exit(result.stderr)
           assets = {asset['name'] for asset in json.loads(result.stdout)['assets']} if result.returncode == 0 else set()
-          raw_filter = os.environ['INPUT_FILTER_GPUS'].strip()
-          selected = {part.strip().upper() for part in raw_filter.split(',')} if raw_filter else None
-          known = {t['gpu'] for t in config['targets']}
-          if selected is not None and ('' in selected or selected - known):
-              sys.exit(f'Unknown or empty GPU tier: {sorted(selected - known)}')
-          force = os.environ['INPUT_FORCE_REBUILD'].lower() == 'true'
-          targets = [t for t in config['targets'] if (t['gpu'] in selected if selected is not None else t['enabled'])]
+          targets = [t for t in config['targets'] if t['enabled']]
           matrix = [dict(arch=str(t['arch']), gpu=t['gpu'], cuda=t['cuda'], ubuntu=t['ubuntu']) for t in targets
-                    if force or f"stable-diffusion-cpp-{t['gpu']}.tar.gz" not in assets]
+                    if f"stable-diffusion-cpp-sm{t['arch']}.tar.gz" not in assets]
           with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out:
               for key, value in [('upstream_commit', commit), ('release_tag', tag),
                                  ('matrix', json.dumps({'include': matrix}, separators=(',', ':'))),
@@ -121,7 +86,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          pattern: pkg-*
+          pattern: pkg-sm*
           path: dist
           merge-multiple: true
       - name: Create or update release
@@ -130,12 +95,11 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ needs.plan.outputs.release_tag }}
           UPSTREAM_COMMIT: ${{ needs.plan.outputs.upstream_commit }}
-          MAKE_LATEST: ${{ inputs.make_latest }}
           BUILD_RESULT: ${{ needs.build.result }}
         run: |
           set -euo pipefail
           shopt -s nullglob
-          files=(dist/stable-diffusion-cpp-*.tar.gz dist/stable-diffusion-cpp-*.sha256)
+          files=(dist/stable-diffusion-cpp-sm*.tar.gz dist/stable-diffusion-cpp-sm*.sha256)
           test "${#files[@]}" -gt 0
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" "${files[@]}" --clobber
@@ -151,18 +115,18 @@ jobs:
           assets = {asset['name'] for asset in json.load(open('release-assets.json', encoding='utf-8'))['assets']}
           commit = os.environ['UPSTREAM_COMMIT']
           lines = [f'# stable-diffusion.cpp {commit[:12]}', '',
-                   '| GPU | Download |',
-                   '| --- | --- |']
+                   '| GPU | Architecture | Download |',
+                   '| --- | --- | --- |']
           for target in config['targets']:
-              name = f"stable-diffusion-cpp-{target['gpu']}.tar.gz"
+              name = f"stable-diffusion-cpp-sm{target['arch']}.tar.gz"
               if name in assets:
                   url = f"https://github.com/{os.environ['GH_REPO']}/releases/download/{os.environ['RELEASE_TAG']}/{name}"
-                  lines.append(f"| {target['gpu']} | [{name}]({url}) |")
+                  lines.append(f"| {target['gpu']} | sm{target['arch']} | [{name}]({url}) |")
           with open('release-notes.md', 'w', encoding='utf-8') as out:
               out.write('\n'.join(lines) + '\n')
           PY
           if [[ "$BUILD_RESULT" == success ]]; then
-            gh release edit "$RELEASE_TAG" --notes-file release-notes.md --latest="$MAKE_LATEST"
+            gh release edit "$RELEASE_TAG" --notes-file release-notes.md --latest
           else
             gh release edit "$RELEASE_TAG" --notes-file release-notes.md
             echo "Some architectures failed. Successful packages were published; rerun to build missing ones." >&2

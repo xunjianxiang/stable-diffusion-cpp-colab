@@ -96,15 +96,15 @@ jobs:
               grep -Eq "sm_${ARCH}|compute_${ARCH}" /work/cuobjdump.txt
               python3 -c "import json,os,subprocess,datetime; p=dict(engine=\"stable-diffusion.cpp\",binary=\"stable-diffusion.cpp\",upstreamCommit=os.environ[\"UPSTREAM_COMMIT\"],gpu=os.environ[\"GPU\"],cudaArchitecture=os.environ[\"ARCH\"],cudaImage=\"nvidia/cuda:%s-devel-ubuntu%s\"%(os.environ[\"CUDA\"],os.environ[\"UBUNTU\"]),nvcc=subprocess.check_output([\"nvcc\",\"--version\"],text=True).strip().splitlines()[-1],glibc=subprocess.check_output([\"getconf\",\"GNU_LIBC_VERSION\"],text=True).strip(),builtAt=datetime.datetime.now(datetime.timezone.utc).isoformat()); json.dump(p,open(\"/work/package/build-manifest.json\",\"w\"),indent=2)"
               chmod +x /work/package/stable-diffusion.cpp
-              tar -C /work/package -czf "/work/dist/stable-diffusion-cpp-${GPU}.tar.gz" .
+              tar -C /work/package -czf "/work/dist/stable-diffusion-cpp-sm${ARCH}.tar.gz" .
               cd /work/dist
-              sha256sum "stable-diffusion-cpp-${GPU}.tar.gz" > "stable-diffusion-cpp-${GPU}.sha256"
+              sha256sum "stable-diffusion-cpp-sm${ARCH}.tar.gz" > "stable-diffusion-cpp-sm${ARCH}.sha256"
               ccache -s
             '
 
       - name: Upload package
         uses: actions/upload-artifact@v4
         with:
-          name: pkg-${{ inputs.gpu }}
-          path: dist/stable-diffusion-cpp-${{ inputs.gpu }}.*
+          name: pkg-sm${{ inputs.arch }}
+          path: dist/stable-diffusion-cpp-sm${{ inputs.arch }}.*
           if-no-files-found: error
