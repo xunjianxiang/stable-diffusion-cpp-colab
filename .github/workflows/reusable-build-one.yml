@@ -15,6 +15,9 @@ on:
       cuda:
         required: true
         type: string
+      cuda_major:
+        required: true
+        type: string
       ubuntu:
         required: true
         type: string
@@ -54,57 +57,58 @@ jobs:
           ARCH: ${{ inputs.arch }}
           GPU: ${{ inputs.gpu }}
           CUDA: ${{ inputs.cuda }}
+          CUDA_MAJOR: ${{ inputs.cuda_major }}
           UBUNTU: ${{ inputs.ubuntu }}
           UPSTREAM_COMMIT: ${{ inputs.upstream_commit }}
         run: |
           mkdir -p "$HOME/.cache/ccache" "$GITHUB_WORKSPACE/dist"
-          docker run --rm \
-            -e ARCH -e GPU -e CUDA -e UBUNTU -e UPSTREAM_COMMIT \
+          docker run -i --rm \
+            -e ARCH -e GPU -e CUDA -e CUDA_MAJOR -e UBUNTU -e UPSTREAM_COMMIT \
             -e CCACHE_DIR=/ccache -e CCACHE_MAXSIZE=2G -e CCACHE_COMPRESS=1 \
             -v "$GITHUB_WORKSPACE/upstream:/work/src" \
             -v "$GITHUB_WORKSPACE/dist:/work/dist" \
             -v "$HOME/.cache/ccache:/ccache" \
             -w /work \
             "nvidia/cuda:${CUDA}-devel-ubuntu${UBUNTU}" \
-            bash -euo pipefail -c '
-              export DEBIAN_FRONTEND=noninteractive
-              apt-get update
-              apt-get install -y --no-install-recommends build-essential cmake ninja-build ccache python3 zlib1g-dev
-              cmake -S /work/src -B /work/build -G Ninja \
-                -DCMAKE_BUILD_TYPE=Release \
-                -DCMAKE_C_COMPILER_LAUNCHER=ccache \
-                -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
-                -DCMAKE_CUDA_COMPILER_LAUNCHER=ccache \
-                -DSD_CUDA=ON \
-                -DSD_BUILD_SERVER=ON \
-                -DSD_BUILD_EXAMPLES=ON \
-                -DSD_SERVER_BUILD_FRONTEND=OFF \
-                -DCMAKE_CUDA_ARCHITECTURES="$ARCH" \
-                -DGGML_NATIVE=OFF \
-                -DGGML_CUDA_FA_ALL_QUANTS=OFF
-              cmake --build /work/build --target sd-server -j 2
-              mkdir -p /work/package
-              binary=$(find /work/build -type f -name sd-server -print -quit)
-              test -n "$binary"
-              cp "$binary" /work/package/stable-diffusion.cpp
-              find /work/build -type f -name "*.so*" -exec cp -L -t /work/package {} +
-              rm -rf /work/build
-              export LD_LIBRARY_PATH=/work/package:${LD_LIBRARY_PATH:-}
-              ldd /work/package/stable-diffusion.cpp | tee /work/ldd.txt
-              ! grep "not found" /work/ldd.txt | grep -vE "libcuda\.so(\.1)? => not found"
-              cuobjdump --list-elf /work/package/stable-diffusion.cpp | tee /work/cuobjdump.txt
-              grep -Eq "sm_${ARCH}|compute_${ARCH}" /work/cuobjdump.txt
-              python3 -c "import json,os,subprocess,datetime; p=dict(engine=\"stable-diffusion.cpp\",binary=\"stable-diffusion.cpp\",upstreamCommit=os.environ[\"UPSTREAM_COMMIT\"],gpu=os.environ[\"GPU\"],cudaArchitecture=os.environ[\"ARCH\"],cudaImage=\"nvidia/cuda:%s-devel-ubuntu%s\"%(os.environ[\"CUDA\"],os.environ[\"UBUNTU\"]),nvcc=subprocess.check_output([\"nvcc\",\"--version\"],text=True).strip().splitlines()[-1],glibc=subprocess.check_output([\"getconf\",\"GNU_LIBC_VERSION\"],text=True).strip(),builtAt=datetime.datetime.now(datetime.timezone.utc).isoformat()); json.dump(p,open(\"/work/package/build-manifest.json\",\"w\"),indent=2)"
-              chmod +x /work/package/stable-diffusion.cpp
-              tar -C /work/package -czf "/work/dist/stable-diffusion-cpp-sm${ARCH}.tar.gz" .
-              cd /work/dist
-              sha256sum "stable-diffusion-cpp-sm${ARCH}.tar.gz" > "stable-diffusion-cpp-sm${ARCH}.sha256"
-              ccache -s
-            '
+            bash -euo pipefail <<'CONTAINER_SCRIPT'
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential cmake ninja-build ccache python3 zlib1g-dev
+          cmake -S /work/src -B /work/build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CUDA_COMPILER_LAUNCHER=ccache \
+            -DSD_CUDA=ON \
+            -DSD_BUILD_SERVER=ON \
+            -DSD_BUILD_EXAMPLES=ON \
+            -DSD_SERVER_BUILD_FRONTEND=OFF \
+            -DCMAKE_CUDA_ARCHITECTURES="$ARCH" \
+            -DGGML_NATIVE=OFF \
+            -DGGML_CUDA_FA_ALL_QUANTS=OFF
+          cmake --build /work/build --target sd-server -j 2
+          mkdir -p /work/package
+          binary=$(find /work/build -type f -name sd-server -print -quit)
+          test -n "$binary"
+          cp "$binary" /work/package/stable-diffusion.cpp
+          find /work/build -type f -name "*.so*" -exec cp -L -t /work/package {} +
+          rm -rf /work/build
+          export LD_LIBRARY_PATH=/work/package:${LD_LIBRARY_PATH:-}
+          ldd /work/package/stable-diffusion.cpp | tee /work/ldd.txt
+          ! grep "not found" /work/ldd.txt | grep -vE "libcuda\.so(\.1)? => not found"
+          cuobjdump --list-elf /work/package/stable-diffusion.cpp | tee /work/cuobjdump.txt
+          grep -Eq "sm_${ARCH}|compute_${ARCH}" /work/cuobjdump.txt
+          python3 -c "import json,os,subprocess,datetime; p=dict(engine=\"stable-diffusion.cpp\",binary=\"stable-diffusion.cpp\",upstreamCommit=os.environ[\"UPSTREAM_COMMIT\"],gpu=os.environ[\"GPU\"],cudaArchitecture=os.environ[\"ARCH\"],cudaMajor=os.environ[\"CUDA_MAJOR\"],cudaImage=\"nvidia/cuda:%s-devel-ubuntu%s\"%(os.environ[\"CUDA\"],os.environ[\"UBUNTU\"]),nvcc=subprocess.check_output([\"nvcc\",\"--version\"],text=True).strip().splitlines()[-1],glibc=subprocess.check_output([\"getconf\",\"GNU_LIBC_VERSION\"],text=True).strip(),builtAt=datetime.datetime.now(datetime.timezone.utc).isoformat()); json.dump(p,open(\"/work/package/build-manifest.json\",\"w\"),indent=2)"
+          chmod +x /work/package/stable-diffusion.cpp
+          tar -C /work/package -czf "/work/dist/stable-diffusion-cpp-cu${CUDA_MAJOR}-sm${ARCH}.tar.gz" .
+          cd /work/dist
+          sha256sum "stable-diffusion-cpp-cu${CUDA_MAJOR}-sm${ARCH}.tar.gz" > "stable-diffusion-cpp-cu${CUDA_MAJOR}-sm${ARCH}.sha256"
+          ccache -s
+          CONTAINER_SCRIPT
 
       - name: Upload package
         uses: actions/upload-artifact@v4
         with:
-          name: pkg-sm${{ inputs.arch }}
-          path: dist/stable-diffusion-cpp-sm${{ inputs.arch }}.*
+          name: pkg-cu${{ inputs.cuda_major }}-sm${{ inputs.arch }}
+          path: dist/stable-diffusion-cpp-cu${{ inputs.cuda_major }}-sm${{ inputs.arch }}.*
           if-no-files-found: error

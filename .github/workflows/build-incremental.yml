@@ -54,14 +54,25 @@ jobs:
               sys.exit(result.stderr)
           assets = {asset['name'] for asset in json.loads(result.stdout)['assets']} if result.returncode == 0 else set()
           targets = [t for t in config['targets'] if t['enabled']]
-          matrix = [dict(arch=str(t['arch']), gpu=t['gpu'], cuda=t['cuda'], ubuntu=t['ubuntu']) for t in targets
-                    if f"stable-diffusion-cpp-sm{t['arch']}.tar.gz" not in assets]
+          matrix = []
+          for t in targets:
+              cuda_major = t['cuda'].split('.', 1)[0]
+              asset_name = f"stable-diffusion-cpp-cu{cuda_major}-sm{t['arch']}.tar.gz"
+              if asset_name not in assets:
+                  matrix.append(dict(
+                      arch=str(t['arch']),
+                      gpu=t['gpu'],
+                      cuda=t['cuda'],
+                      cuda_major=cuda_major,
+                      ubuntu=t['ubuntu'],
+                  ))
           with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out:
               for key, value in [('upstream_commit', commit), ('release_tag', tag),
                                  ('matrix', json.dumps({'include': matrix}, separators=(',', ':'))),
                                  ('has_work', str(bool(matrix)).lower())]:
                   print(f'{key}={value}', file=out)
-          print(f'Upstream {commit}; release {tag}; building {[t["gpu"] for t in matrix]}')
+          labels = [f"{t['gpu']} (cu{t['cuda_major']})" for t in matrix]
+          print(f'Upstream {commit}; release {tag}; building {labels}')
           PY
 
   build:
@@ -76,6 +87,7 @@ jobs:
       arch: ${{ matrix.arch }}
       gpu: ${{ matrix.gpu }}
       cuda: ${{ matrix.cuda }}
+      cuda_major: ${{ matrix.cuda_major }}
       ubuntu: ${{ matrix.ubuntu }}
 
   publish:
@@ -86,7 +98,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          pattern: pkg-sm*
+          pattern: pkg-cu*-sm*
           path: dist
           merge-multiple: true
       - name: Create or update release
@@ -99,7 +111,7 @@ jobs:
         run: |
           set -euo pipefail
           shopt -s nullglob
-          files=(dist/stable-diffusion-cpp-sm*.tar.gz dist/stable-diffusion-cpp-sm*.sha256)
+          files=(dist/stable-diffusion-cpp-cu*-sm*.tar.gz dist/stable-diffusion-cpp-cu*-sm*.sha256)
           test "${#files[@]}" -gt 0
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" "${files[@]}" --clobber
@@ -115,13 +127,14 @@ jobs:
           assets = {asset['name'] for asset in json.load(open('release-assets.json', encoding='utf-8'))['assets']}
           commit = os.environ['UPSTREAM_COMMIT']
           lines = [f'# stable-diffusion.cpp {commit[:12]}', '',
-                   '| GPU | Architecture | Download |',
-                   '| --- | --- | --- |']
+                   '| GPU | Architecture | CUDA | Download |',
+                   '| --- | --- | --- | --- |']
           for target in config['targets']:
-              name = f"stable-diffusion-cpp-sm{target['arch']}.tar.gz"
+              cuda_major = target['cuda'].split('.', 1)[0]
+              name = f"stable-diffusion-cpp-cu{cuda_major}-sm{target['arch']}.tar.gz"
               if name in assets:
                   url = f"https://github.com/{os.environ['GH_REPO']}/releases/download/{os.environ['RELEASE_TAG']}/{name}"
-                  lines.append(f"| {target['gpu']} | sm{target['arch']} | [{name}]({url}) |")
+                  lines.append(f"| {target['gpu']} | sm{target['arch']} | cu{cuda_major} ({target['cuda']}) | [{name}]({url}) |")
           with open('release-notes.md', 'w', encoding='utf-8') as out:
               out.write('\n'.join(lines) + '\n')
           PY
